@@ -1,93 +1,247 @@
-import XCTest
+// Integration tests for IdentityRotator orchestrator
+
+import Testing
+import Foundation
 @testable import IdentityRotator
+@testable import CoreProxy
 
-/// Tests for the identity manager and key generation.
-@available(macOS 15.0, *)
-@MainActor
-final class IdentityManagerTests: XCTestCase {
+// MARK: - Identity Rotator Integration Tests
 
-    func testGenerateCurve25519Identity() {
-        let manager = IdentityManager()
-        manager.preferredKeyType = .curve25519
-        let identity = manager.generateIdentity()
+@Test func rotatorCreatesWithProxyEndpoints() async {
+    let endpoints = [
+        ProxyEndpoint(address: "proxy1.test", port: 1080, protocol: .socks5),
+        ProxyEndpoint(address: "proxy2.test", port: 1081, protocol: .http),
+    ]
 
-        XCTAssertNotNil(identity.publicKey)
-        XCTAssertNotNil(identity.privateKey)
-        XCTAssertFalse(identity.publicKey.isEmpty)
-        XCTAssertFalse(identity.privateKey.isEmpty)
-        XCTAssertFalse(identity.fingerprint.isEmpty)
-        XCTAssertNotNil(manager.currentIdentity)
-        XCTAssertEqual(manager.currentIdentity?.id, identity.id)
+    let rotator = IdentityRotator(proxyEndpoints: endpoints)
+
+    // Should initialize without error
+    #expect(!await rotator.isSessionActive())
+}
+
+@Test func rotatorStartsAndEndsSession() async throws {
+    let endpoints = [
+        ProxyEndpoint(address: "proxy1.test", port: 1080, protocol: .socks5),
+        ProxyEndpoint(address: "proxy2.test", port: 1081, protocol: .http),
+    ]
+
+    let rotator = IdentityRotator(proxyEndpoints: endpoints)
+
+    // Start session
+    try await rotator.startSession()
+    #expect(await rotator.isSessionActive())
+
+    let info = await rotator.getSessionInfo()
+    #expect(info != nil)
+    #expect(info!.rotationCount == 1) // Initial rotation on session start
+
+    // End session
+    try await rotator.endSession()
+    #expect(!await rotator.isSessionActive())
+}
+
+@Test func rotatorPerformsFullRotation() async throws {
+    let endpoints = [
+        ProxyEndpoint(address: "proxy1.test", port: 1080, protocol: .socks5),
+        ProxyEndpoint(address: "proxy2.test", port: 1081, protocol: .http),
+        ProxyEndpoint(address: "proxy3.test", port: 1082, protocol: .https),
+    ]
+
+    var receivedEvents: [RotationEvent] = []
+    let rotator = IdentityRotator(proxyEndpoints: endpoints) { event in
+        receivedEvents.append(event)
     }
 
-    func testGenerateP256Identity() {
-        let manager = IdentityManager()
-        manager.preferredKeyType = .p256
-        let identity = manager.generateIdentity()
+    try await rotator.startSession()
 
-        XCTAssertFalse(identity.publicKey.isEmpty)
-        XCTAssertFalse(identity.fingerprint.isEmpty)
-    }
+    // Perform manual rotation
+    try await rotator.rotateIdentity(trigger: .manual)
 
-    func testRotateIdentity() {
-        let manager = IdentityManager()
-        let first = manager.generateIdentity()
-        let rotated = manager.rotateIdentity()
+    let info = await rotator.getSessionInfo()
+    #expect(info?.rotationCount == 2) // sessionStart + manual
 
-        XCTAssertNotEqual(first.id, rotated.id)
-        XCTAssertEqual(manager.currentIdentity?.id, rotated.id)
-    }
+    // Should have received rotation events
+    #expect(receivedEvents.count >= 2)
 
-    func testIdentityHistoryTrimmed() {
-        let manager = IdentityManager()
-        manager.maxHistorySize = 3
+    try await rotator.endSession()
+}
 
-        for _ in 0..<5 {
-            manager.generateIdentity()
-        }
+@Test func rotatorScrubsHeadersInSession() async throws {
+    let endpoints = [
+        ProxyEndpoint(address: "proxy.test", port: 1080, protocol: .socks5),
+    ]
 
-        XCTAssertLessThanOrEqual(manager.identityHistory.count, 3)
-    }
+    let rotator = IdentityRotator(proxyEndpoints: endpoints)
+    try await rotator.startSession()
 
-    func testResetClearsAll() {
-        let manager = IdentityManager()
-        manager.generateIdentity()
-        manager.generateIdentity()
+    let headers: [String: String] = [
+        "Host": "example.com",
+        "X-Forwarded-For": "192.168.1.1",
+        "Via": "1.1 proxy",
+        "User-Agent": "UniqueBrowser/1.0",
+    ]
 
-        manager.reset()
+    let scrubbed = await rotator.scrubHeaders(headers)
 
-        XCTAssertNil(manager.currentIdentity)
-        XCTAssertTrue(manager.identityHistory.isEmpty)
+    #expect(scrubbed["X-Forwarded-For"] == nil)
+    #expect(scrubbed["Via"] == nil)
+    #expect(scrubbed["Host"] == "example.com")
+    #expect(scrubbed["User-Agent"] != "UniqueBrowser/1.0")
+
+    try await rotator.endSession()
+}
+
+@Test func rotatorBlocksWebRTCConnections() async throws {
+    let endpoints = [
+        ProxyEndpoint(address: "proxy.test", port: 1080, protocol: .socks5),
+    ]
+
+    let rotator = IdentityRotator(proxyEndpoints: endpoints)
+    try await rotator.startSession()
+
+    let shouldBlockSTUN = await rotator.shouldBlockConnection(
+        remoteHost: "stun.l.google.com",
+        remotePort: 19302
+    )
+    #expect(shouldBlockSTUN)
+
+    let shouldNotBlockAPI = await rotator.shouldBlockConnection(
+        remoteHost: "api.example.com",
+        remotePort: 443
+    )
+    #expect(!shouldNotBlockAPI)
+
+    try await rotator.endSession()
+}
+
+@Test func rotatorGeneratesLeakPreventionRules() async throws {
+    let endpoints = [
+        ProxyEndpoint(address: "proxy.test", port: 1080, protocol: .socks5),
+    ]
+
+    let rotator = IdentityRotator(proxyEndpoints: endpoints)
+    try await rotator.startSession()
+
+    let rules = await rotator.getLeakPreventionRules()
+    #expect(!rules.isEmpty)
+
+    try await rotator.endSession()
+}
+
+@Test func rotatorRotatesBeforeSessionStartFails() async {
+    let endpoints = [
+        ProxyEndpoint(address: "proxy.test", port: 1080, protocol: .socks5),
+    ]
+
+    let rotator = IdentityRotator(proxyEndpoints: endpoints)
+
+    do {
+        try await rotator.rotateIdentity(trigger: .manual)
+        #expect(Bool(false), "Should have thrown — not initialized")
+    } catch IdentityRotatorError.notInitialized {
+        #expect(true)
+    } catch {
+        #expect(Bool(false), "Wrong error type: \(error)")
     }
 }
 
-/// Tests for tunnel identity model.
-final class TunnelIdentityTests: XCTestCase {
+@Test func rotatorSessionInfoTracksRotations() async throws {
+    let endpoints = [
+        ProxyEndpoint(address: "proxy.test", port: 1080, protocol: .socks5),
+    ]
 
-    func testFingerprintGeneration() {
-        let publicKey = Data([0x01, 0x02, 0x03, 0x04])
-        let fingerprint = TunnelIdentity.computeFingerprint(publicKey: publicKey)
-        XCTAssertFalse(fingerprint.isEmpty)
-        XCTAssertEqual(fingerprint.count, 64) // SHA256 hex string
-    }
+    let rotator = IdentityRotator(proxyEndpoints: endpoints)
+    try await rotator.startSession()
 
-    func testCodableRoundTrip() throws {
-        let identity = TunnelIdentity(
-            publicKey: Data([0x01]),
-            privateKey: Data([0x02]),
-            certificate: nil,
-            createdAt: Date(),
-            expiresAt: Date().addingTimeInterval(3600),
-            fingerprint: "abc123"
-        )
+    // Initial rotation count should be 1 (session start)
+    let info1 = await rotator.getSessionInfo()
+    #expect(info1?.rotationCount == 1)
 
-        let encoder = JSONEncoder()
-        let data = try encoder.encode(identity)
+    // Manual rotation
+    try await rotator.rotateIdentity(trigger: .manual)
+    let info2 = await rotator.getSessionInfo()
+    #expect(info2?.rotationCount == 2)
 
-        let decoder = JSONDecoder()
-        let decoded = try decoder.decode(TunnelIdentity.self, from: data)
+    try await rotator.endSession()
+}
 
-        XCTAssertEqual(decoded.id, identity.id)
-        XCTAssertEqual(decoded.fingerprint, identity.fingerprint)
-    }
+@Test func rotatorUpdatesProxyEndpoints() async throws {
+    let endpoints = [
+        ProxyEndpoint(address: "proxy.test", port: 1080, protocol: .socks5),
+    ]
+
+    let rotator = IdentityRotator(proxyEndpoints: endpoints)
+    try await rotator.startSession()
+
+    let newEndpoints = [
+        ProxyEndpoint(address: "new-proxy.test", port: 9090, protocol: .socks5),
+        ProxyEndpoint(address: "backup-proxy.test", port: 9091, protocol: .http),
+    ]
+
+    await rotator.updateProxyEndpoints(newEndpoints)
+
+    let proxy = try await rotator.getProxyForConnection()
+    let found = newEndpoints.contains { $0.id == proxy.id }
+    #expect(found)
+
+    try await rotator.endSession()
+}
+
+// MARK: - Identity Profile Tests
+
+@Test func defaultHeaderScrubRulesCoverKeyHeaders() async {
+    let rules = defaultHeaderScrubRules
+
+    let headerNames = rules.map(\.headerName.lowercased())
+
+    #expect(headerNames.contains("x-forwarded-for"))
+    #expect(headerNames.contains("via"))
+    #expect(headerNames.contains("user-agent"))
+    #expect(headerNames.contains("x-real-ip"))
+    #expect(headerNames.contains("forwarded"))
+}
+
+@Test func defaultWebRTCRulesCoverKeyPorts() async {
+    let rules = defaultWebRTCBlockRules
+
+    let portRules = rules.filter { $0.domain == "*" }
+    let ports = Set(portRules.compactMap(\.port))
+
+    #expect(ports.contains(3478))
+    #expect(ports.contains(3479))
+    #expect(ports.contains(5349))
+    #expect(ports.contains(5350))
+
+    let domainRules = rules.filter { $0.domain != "*" }
+    let hasGoogleSTUN = domainRules.contains { $0.domain.contains("google") }
+    #expect(hasGoogleSTUN)
+}
+
+@Test func rotationEventCreation() async {
+    let event = RotationEvent(
+        trigger: .manual,
+        previousProxyID: UUID(),
+        newProxyID: UUID(),
+        previousTLSProfileID: UUID(),
+        newTLSProfileID: UUID(),
+        previousDNSResolverID: UUID(),
+        newDNSResolverID: UUID()
+    )
+
+    #expect(event.trigger == .manual)
+    #expect(event.timestamp <= Date())
+}
+
+@Test func sessionInfoFormatting() async {
+    let info = SessionInfo(
+        sessionID: UUID(),
+        startTime: Date().addingTimeInterval(-125),
+        duration: 125,
+        rotationCount: 5,
+        currentIdentityName: "Chrome 120 macOS",
+        currentProxyDescription: "socks5://proxy.test:1080"
+    )
+
+    #expect(info.formattedDuration.contains("m"))
+    #expect(info.formattedDuration.contains("s"))
 }

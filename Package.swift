@@ -1,6 +1,4 @@
 // swift-tools-version: 6.0
-// The swift-tools-version declares the minimum version of Swift required to build this package.
-
 import PackageDescription
 
 let package = Package(
@@ -11,88 +9,93 @@ let package = Package(
         .library(name: "TunnelEngine", targets: ["TunnelEngine"]),
         .library(name: "FirewallEngine", targets: ["FirewallEngine"]),
         .library(name: "IdentityRotator", targets: ["IdentityRotator"]),
-        .library(name: "UI", targets: ["UI"]),
-        .executable(name: "PhantomborderAgent", targets: ["PhantomborderAgent"]),
-        .executable(name: "PhantomborderExtension", targets: ["PhantomborderExtension"]),
+        .library(name: "SecurityHardening", targets: ["SecurityHardening"]),
     ],
+    dependencies: [],
     targets: [
-        // System library shim for NetworkExtension framework
-        .systemLibrary(
-            name: "CNetworkExtension",
-            path: "Sources/CNetworkExtension",
-            pkgConfig: nil,
-            providers: []
-        ),
+        // MARK: - Library Targets
 
-        // Core: Transparent proxy provider, connection streaming, config store
         .target(
             name: "CoreProxy",
-            dependencies: ["CNetworkExtension"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            dependencies: [],
+            path: "Sources/CoreProxy",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
         ),
-
-        // Tunnel: Encrypted relay connection management
         .target(
             name: "TunnelEngine",
             dependencies: ["CoreProxy"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            path: "Sources/TunnelEngine",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
         ),
-
-        // Firewall: Rule matching engine
         .target(
             name: "FirewallEngine",
             dependencies: ["CoreProxy"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            path: "Sources/FirewallEngine",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
         ),
-
-        // Identity: Key generation, rotation, secure storage
         .target(
             name: "IdentityRotator",
-            dependencies: [],
-            swiftSettings: [.swiftLanguageMode(.v5)]
-        ),
-
-        // UI: SwiftUI menu-bar agent interface
-        .target(
-            name: "UI",
-            dependencies: ["CoreProxy", "FirewallEngine", "IdentityRotator"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
-        ),
-
-        // Executable: Menu-bar agent app
-        .executableTarget(
-            name: "PhantomborderAgent",
-            dependencies: ["UI", "CoreProxy", "FirewallEngine", "IdentityRotator"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
-        ),
-
-        // Executable: System extension (transparent proxy provider)
-        .executableTarget(
-            name: "PhantomborderExtension",
-            dependencies: ["CoreProxy", "TunnelEngine", "FirewallEngine"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
-        ),
-
-        // Tests
-        .testTarget(
-            name: "CoreProxyTests",
             dependencies: ["CoreProxy"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            path: "Sources/IdentityRotator",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
+        .target(
+            name: "SecurityHardening",
+            dependencies: ["CoreProxy"],
+            path: "Sources/SecurityHardening",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
+
+        // MARK: - Test Targets
+
+        .testTarget(
+            name: "IntegrationTests",
+            dependencies: [
+                "CoreProxy",
+                "TunnelEngine",
+                "FirewallEngine",
+                "IdentityRotator",
+                "SecurityHardening",
+            ],
+            path: "Tests/IntegrationTests",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
         ),
         .testTarget(
-            name: "TunnelEngineTests",
-            dependencies: ["TunnelEngine", "CoreProxy"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            name: "SecurityTests",
+            dependencies: [
+                "CoreProxy",
+                "FirewallEngine",
+                "SecurityHardening",
+            ],
+            path: "Tests/SecurityTests",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
         ),
         .testTarget(
-            name: "FirewallEngineTests",
-            dependencies: ["FirewallEngine", "CoreProxy"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
-        ),
-        .testTarget(
-            name: "IdentityRotatorTests",
-            dependencies: ["IdentityRotator"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            name: "PerformanceTests",
+            dependencies: [
+                "CoreProxy",
+                "TunnelEngine",
+                "FirewallEngine",
+                "SecurityHardening",
+            ],
+            path: "Tests/PerformanceTests",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
         ),
     ]
 )
